@@ -1,0 +1,111 @@
+{
+    "系统设置": {
+        "system_url": "http://111.10.250.16:9803/#/main/home",
+        "login_url": "http://111.10.250.16:9803/#/login",
+        "username": "5894",
+        "password": "Cq123456",
+        "公司": "某中药制药公司"
+    },
+    "页面路径": {
+        "物料管理页": "/#/main/material/manage",
+        "物料编辑页": "/#/main/material/setting",
+        "物料单位页": "/#/main/material/unit",
+        "产品BOM页": "/#/produce/craft/product/inventory",
+        "工厂建模页": "/#/main/factory/modeling",
+        "生产作业页": "/#/main/related/enterprises"
+    },
+    "页面选择器说明": {
+        "_系统类型": "Vue.js + Element UI（智邦制造执行系统）",
+        "_最后更新": "2026-06-14",
+
+        "登录页": {
+            "用户名输入框": "input[placeholder*='用户名']",
+            "密码输入框": "input[placeholder*='密码']",
+            "登录按钮": "button.submit-button",
+            "登录错误提示": ".el-message--error, .el-form-item__error"
+        },
+
+        "物料管理页": {
+            "_url": "/#/main/material/manage",
+            "_说明": "物料管理列表页，可搜索、新增、编辑物料",
+            "物料代码搜索": "input[placeholder*='物料代码']",
+            "物料名称搜索": "input[placeholder*='物料名称']",
+            "查询按钮": "button:has-text('查询')",
+            "新增按钮": "button:has-text('新增')",
+            "编辑按钮": "button:has-text('编辑')",
+            "导出按钮": "button:has-text('导出')",
+            "物料清单按钮": "button:has-text('清单')",
+            "表格": ".el-table"
+        },
+
+        "物料编辑页": {
+            "_url": "/#/main/material/setting?type=update&id=xxx",
+            "_说明": "物料编辑是独立页面（不是弹窗），表单字段如下",
+            "物料代码": "input[placeholder*='物料代码']",
+            "物料名称": "input[placeholder*='物料名称']",
+            "物料简称": "input[placeholder*='物料简称']",
+            "规格型号": "input[placeholder*='物料规格']",
+            "单位": "input[placeholder*='单位']",
+            "单价": "input[placeholder*='单价']",
+            "物料描述": "input[placeholder*='物料描述']",
+            "备注": "input[placeholder*='备注']",
+            "保质期": "input[placeholder*='保质期']",
+            "产品识别码": "input[placeholder*='产品识别码']",
+            "制造方式自产": "input[value='SELF'][type='radio']",
+            "制造方式外购": "input[value='BUY'][type='radio']",
+            "是否质检是": "input[value='1'][type='radio']",
+            "是否质检否": "input[value='0'][type='radio']",
+            "保存按钮": "button:has-text('保存')",
+            "提交按钮": "button:has-text('提交')",
+            "返回按钮": "button.back-button"
+        },
+
+        "产品BOM页": {
+            "_url": "/#/produce/craft/product/inventory",
+            "_说明": "产品BOM页面，用于批量管理BOM物料。有全部/待发布/已停用/已发布4个标签页",
+            "待发布标签": ".el-tabs__item:has-text('待发布')",
+            "物料代码搜索": "input[placeholder*='物料代码']",
+            "物料名称搜索": "input[placeholder*='物料名称']",
+            "查询按钮": "button:has-text('查询')",
+            "重置按钮": "button:has-text('重置')",
+            "编辑按钮": "button:has-text('编辑')",
+            "新增子项按钮": "button.editable-add-btn",
+            "发布按钮": "button:has-text('发布')",
+            "停用按钮": "button:has-text('停用')",
+            "bom清单按钮": "button:has-text('bom')",
+            "添加工序按钮": "button:has-text('添加工序')",
+            "表格": ".el-table",
+            "表格行": ".el-table__body-wrapper tbody tr",
+            "复选框": ".el-checkbox, input[type='checkbox']",
+            "是否半成品列": "td:nth-child(7)"
+        },
+
+        "工厂建模页": {
+            "_url": "/#/main/factory/modeling",
+            "_说明": "工艺建模页面，管理车间和工序",
+            "查询按钮": "button:has-text('查询')",
+            "新增按钮": "button:has-text('新增')",
+            "修改按钮": "button:has-text('修改')",
+            "一键发布按钮": "button:has-text('一键发布')",
+            "一键同步按钮": "button:has-text('一键同步')"
+        },
+
+        "工艺编辑弹窗": {
+            "_url": "/#/main/factory/modeling（点击修改按钮后弹出）",
+            "_说明": "工艺编辑对话框",
+            "弹窗": ".el-dialog__wrapper:not([style*='display: none'])",
+            "工序名称": "input[placeholder*='工序']",
+            "保存按钮": "button:has-text('保存')",
+            "取消按钮": "button:has-text('取消')"
+        },
+
+        "通用": {
+            "成功提示": ".el-message--success .el-message__content",
+            "错误提示": ".el-message--error .el-message__content",
+            "确认弹窗确定": ".el-message-box__wrapper button:has-text('确定')",
+            "确认弹窗取消": ".el-message-box__wrapper button:has-text('取消')",
+            "表格行": ".el-table__body-wrapper tbody tr",
+            "分页": ".el-pagination"
+        }
+    }
+}

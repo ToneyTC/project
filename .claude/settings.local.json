@@ -1,0 +1,17 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(python -c ' *)",
+      "Bash(python -c \"from playwright.sync_api import sync_playwright; p = sync_playwright\\(\\).start\\(\\); b = p.chromium.launch\\(headless=True\\); b.close\\(\\); p.stop\\(\\); print\\('Chromium browser OK'\\)\")",
+      "Bash(python -c \"import sys; sys.path.insert\\(0, '.'\\); from automation import WebAutomation; from workflows import modify_bom, publish_bom, modify_process, publish_process; print\\('All modules import OK'\\)\")",
+      "Bash(python -c \"import tkinter; print\\('Tkinter OK'\\); root = tkinter.Tk\\(\\); print\\(f'Window created: {root.winfo_width\\(\\)}x{root.winfo_height\\(\\)}'\\); root.destroy\\(\\); print\\('GUI smoke test passed'\\)\")",
+      "WebFetch(domain:111.10.250.16)",
+      "Bash(curl -s -o NUL -w \"%{http_code}\" http://111.10.250.16:9803/ --connect-timeout 5)",
+      "Bash(python explore_pages.py)",
+      "Bash(rm e:/project/explore_pages.py e:/project/page_screenshot.png e:/project/after_login.png e:/project/after_click_*.png 2>/dev/null; ls e:/project/)"
+    ],
+    "additionalDirectories": [
+      "e:\\project"
+    ]
+  }
+}
