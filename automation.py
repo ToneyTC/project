@@ -35,16 +35,21 @@ class WebAutomation:
     # ==================== 浏览器控制 ====================
 
     def start_browser(self):
-        """启动浏览器（工人可以看到浏览器窗口）"""
+        """启动浏览器 — 全屏模式，隐藏浏览器 UI"""
         try:
             self.playwright = sync_playwright().start()
             self.browser = self.playwright.chromium.launch(
-                headless=False,  # 显示浏览器窗口，让工人能看到操作过程
-                slow_mo=300,     # 每个操作间隔300毫秒，让工人能看清
+                headless=False,
+                slow_mo=200,
+                args=[
+                    "--start-fullscreen",
+                    "--disable-infobars",
+                ],
             )
             self.page = self.browser.new_page()
-            self.page.set_viewport_size({"width": 1366, "height": 768})
-            return True, "浏览器启动成功"
+            # 全屏后自动适配屏幕分辨率
+            self.page.set_viewport_size({"width": 1920, "height": 1080})
+            return True, "浏览器全屏启动成功"
         except Exception as e:
             return False, f"浏览器启动失败：{str(e)}\n请确认已安装 Playwright：pip install playwright && playwright install chromium"
 
@@ -358,59 +363,104 @@ class WebAutomation:
 
     def click_checkboxes_in_table(self, skip_semi_finished=True):
         """
-        用 JS scrollIntoView + click 逐行勾选，无视视口限制
+        参照 1.py 的可靠方案：
+        - 用 #container 限定范围
+        - 先点 input.el-checkbox__original（隐藏的原始checkbox）
+        - 以 label.el-checkbox.is-checked 验证勾选成功
+        - 滚动 el-table__body-wrapper 确保行在视口内
         """
         try:
-            result = self.page.evaluate("""
-                (function(skipSemi) {
-                    var rows = document.querySelectorAll(
-                        'table tbody tr, .el-table__body-wrapper tbody tr'
-                    );
-                    var checked = 0;
-                    var skipped = 0;
+            page = self.page
+            # 找数据行: #container 下的 tbody tr
+            rows_loc = page.locator(
+                '#container .el-table__inner-wrapper > .el-table__body-wrapper tbody tr'
+            )
+            if rows_loc.count() == 0:
+                rows_loc = page.locator('#container .el-table__body-wrapper tbody tr')
+            if rows_loc.count() == 0:
+                rows_loc = page.locator('table tbody tr')
 
-                    for (var i = 0; i < rows.length; i++) {
-                        var text = rows[i].innerText || '';
-                        if (text.trim().length < 5) continue;
+            total = rows_loc.count()
+            if total == 0:
+                return False, '表格中没有行'
 
-                        if (skipSemi && (text.indexOf('半成品') >= 0 || text.indexOf('中间品') >= 0)) {
-                            skipped++;
-                            continue;
+            checked = 0
+            skipped = 0
+
+            for i in range(total):
+                row = rows_loc.nth(i)
+                text = row.inner_text()
+                if len(text.strip()) < 5:
+                    continue
+                if skip_semi_finished and ('半成品' in text or '中间品' in text):
+                    skipped += 1
+                    continue
+
+                # 滚动行到可视区(参照 _表格行滚入可视区)
+                try:
+                    row.evaluate("""
+                        el => {
+                            let p = el;
+                            for (let n = 0; n < 12 && p; n++, p = p.parentElement) {
+                                if (p.classList && p.classList.contains('el-table__body-wrapper')) {
+                                    const tr = el.closest('tr');
+                                    if (tr) {
+                                        const top = tr.offsetTop - Math.max(0, (p.clientHeight - tr.offsetHeight) / 2);
+                                        p.scrollTop = Math.max(0, top);
+                                    }
+                                    break;
+                                }
+                            }
+                            el.scrollIntoView({block: 'center', inline: 'nearest'});
                         }
+                    """)
+                except:
+                    try:
+                        row.scroll_into_view_if_needed(timeout=3000)
+                    except:
+                        pass
 
-                        var inner = rows[i].querySelector('.el-checkbox__inner');
-                        if (!inner) continue;
+                # 点击隐藏的原始 checkbox (参照 1.py)
+                cb_input = row.locator('td').first.locator('input.el-checkbox__original').first
+                if cb_input.count() > 0:
+                    cb_input.evaluate('el => { el.scrollIntoView({block:"center"}); if(!el.checked) el.click(); }')
 
-                        // 滚动到可见
-                        inner.scrollIntoView({block: 'center', behavior: 'instant'});
+                # 如果不行，force click label
+                first_cell = row.locator('td').first
+                is_checked = first_cell.locator('label.el-checkbox.is-checked').count() > 0
+                if not is_checked:
+                    cb_label = first_cell.locator('label.el-checkbox').first
+                    if cb_label.count() > 0:
+                        try:
+                            cb_label.click(timeout=3000, force=True)
+                        except:
+                            cb_label.evaluate('el => { el.scrollIntoView({block:"center"}); el.click(); }')
 
-                        // 原生 click
-                        inner.click();
+                # 最后兜底: force click el-checkbox__inner
+                is_checked = first_cell.locator('label.el-checkbox.is-checked').count() > 0
+                if not is_checked:
+                    cb_inner = first_cell.locator('span.el-checkbox__inner').first
+                    if cb_inner.count() > 0:
+                        try:
+                            cb_inner.click(timeout=3000, force=True)
+                        except:
+                            cb_inner.evaluate('el => { el.scrollIntoView({block:"center"}); el.click(); }')
 
-                        // 同时操作 hidden checkbox 确保 Vue 响应
-                        var input = rows[i].querySelector('input[type=checkbox]');
-                        if (input && !input.checked) {
-                            input.click();
-                        }
+                # 等待勾选生效 (最多等 2 秒)
+                for _ in range(20):
+                    page.wait_for_timeout(100)
+                    if first_cell.locator('label.el-checkbox.is-checked').count() > 0:
+                        checked += 1
+                        break
 
-                        checked++;
-                    }
-
-                    return {checked: checked, skipped: skipped};
-                })
-            """, skip_semi_finished)
-
-            checked = result.get("checked", 0)
-            skipped = result.get("skipped", 0)
-
-            self.page.wait_for_timeout(1000)
+            self.page.wait_for_timeout(500)
 
             if checked == 0:
-                return False, f"未找到可勾选行(跳过{skipped}个半成品)"
-            return True, f"已勾选 {checked} 个物料(跳过{skipped}个半成品)"
+                return False, f'未能勾选(总{total}行, 跳过{skipped}个半成品)'
+            return True, f'已勾选 {checked} 个物料(总{total}行, 跳过{skipped}个半成品)'
 
         except Exception as e:
-            return False, f"勾选失败：{str(e)}"
+            return False, f'勾选失败：{str(e)}'
 
     def force_click(self, selector):
         """

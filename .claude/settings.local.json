@@ -8,7 +8,8 @@
       "WebFetch(domain:111.10.250.16)",
       "Bash(curl -s -o NUL -w \"%{http_code}\" http://111.10.250.16:9803/ --connect-timeout 5)",
       "Bash(python explore_pages.py)",
-      "Bash(rm e:/project/explore_pages.py e:/project/page_screenshot.png e:/project/after_login.png e:/project/after_click_*.png 2>/dev/null; ls e:/project/)"
+      "Bash(rm e:/project/explore_pages.py e:/project/page_screenshot.png e:/project/after_login.png e:/project/after_click_*.png 2>/dev/null; ls e:/project/)",
+      "Bash(python fix_feed.py)"
     ],
     "additionalDirectories": [
       "e:\\project"

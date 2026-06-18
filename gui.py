@@ -12,7 +12,7 @@ import json
 import queue
 import threading
 import tkinter as tk
-from tkinter import ttk, messagebox
+from tkinter import ttk, messagebox, filedialog
 
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -30,26 +30,36 @@ class AutomationWorker:
 
     def __init__(self, config_path, gui_callback):
         self.config_path = config_path
-        self.gui_callback = gui_callback  # 用于回传结果到 GUI 线程
+        self.gui_callback = gui_callback
         self.automation = None
         self.browser_started = False
         self.busy = False
+        self.stopped = False       # 停止标记
         self.queue = queue.Queue()
         self.thread = threading.Thread(target=self._run, daemon=True)
         self.thread.start()
 
-    # ---- 对外接口：发送命令到队列 ----
-
     def start_browser(self):
-        """命令：启动浏览器并登录"""
         self._enqueue("start_browser")
 
     def run_workflow(self, workflow_type, data):
-        """命令：执行工作流"""
         self._enqueue("run_workflow", workflow_type=workflow_type, data=data)
 
+    def run_workflow_batch(self, workflow_type, codes):
+        self._enqueue("run_workflow_batch", workflow_type=workflow_type, codes=codes)
+
+    def run_workflow_batch_with_data(self, workflow_type, data_list):
+        self._enqueue("run_workflow_batch_data", workflow_type=workflow_type, data_list=data_list)
+
+    def run_sequential(self, workflow1, workflow2, codes):
+        """先执行workflow1批量，再执行workflow2批量"""
+        self._enqueue("run_sequential", wf1=workflow1, wf2=workflow2, codes=codes)
+
+    def stop(self):
+        """停止当前操作"""
+        self.stopped = True
+
     def close(self):
-        """命令：关闭浏览器"""
         self._enqueue("close")
 
     def _enqueue(self, cmd, **kwargs):
@@ -71,6 +81,22 @@ class AutomationWorker:
                 self._do_run_workflow(
                     kwargs.get("workflow_type"),
                     kwargs.get("data", {}),
+                )
+            elif cmd == "run_workflow_batch":
+                self._do_run_batch(
+                    kwargs.get("workflow_type"),
+                    kwargs.get("codes", []),
+                )
+            elif cmd == "run_workflow_batch_data":
+                self._do_run_batch_data(
+                    kwargs.get("workflow_type"),
+                    kwargs.get("data_list", []),
+                )
+            elif cmd == "run_sequential":
+                self._do_run_sequential(
+                    kwargs.get("wf1"),
+                    kwargs.get("wf2"),
+                    kwargs.get("codes", []),
                 )
             elif cmd == "close":
                 self._do_close()
@@ -173,6 +199,150 @@ class AutomationWorker:
         finally:
             self.busy = False
 
+    def _do_run_batch(self, workflow_type, codes):
+        """批量执行：依次对每个 code 调用工作流"""
+        if not self.automation or not self.browser_started:
+            self._report("error", "浏览器未启动")
+            return
+
+        self.busy = True
+        self.stopped = False
+        self._report("progress_clear", "")
+        self._report("log_clear", "")
+
+        from workflows import publish_bom, modify_bom
+
+        workflow_func = {"publish_bom": publish_bom, "modify_bom": modify_bom}.get(workflow_type)
+        if not workflow_func:
+            self._report("error", f"未知操作: {workflow_type}")
+            self.busy = False
+            return
+
+        total = len(codes)
+        success_count = 0
+        for idx, code in enumerate(codes):
+            if self.stopped:
+                self._report("log", f"用户停止，已完成 {idx}/{total}")
+                break
+
+            self._report("log", f"--- [{idx+1}/{total}] 处理: {code} ---")
+
+            def progress_callback(current, step_total, desc):
+                if self.stopped:
+                    raise InterruptedError("用户停止")
+                pct = (current / step_total) * 100 if step_total > 0 else 0
+                self._report("progress", pct, f"[{idx+1}/{total}]({current}/{step_total}) {desc}")
+                self._report("log", f"  [{current}/{step_total}] {desc}")
+
+            try:
+                ok, msg = workflow_func(self.automation, progress_callback, {"material_code": code})
+                if ok:
+                    success_count += 1
+                    self._report("log", f"  OK: {msg}")
+                else:
+                    self._report("log", f"  FAIL: {msg}")
+                    if not self.stopped:
+                        # 失败后询问是否继续
+                        self._report("batch_item_done", idx, total, code, ok, msg)
+                        # 默认继续
+            except InterruptedError:
+                self._report("log", "用户停止")
+                break
+            except Exception as e:
+                self._report("log", f"  异常: {e}")
+
+        self._report("batch_done", success_count, total)
+        self.busy = False
+
+    def _do_run_batch_data(self, workflow_type, data_list):
+        """批量执行带完整data的工艺发布"""
+        if not self.automation or not self.browser_started:
+            self._report("error", "浏览器未启动"); return
+        self.busy = True; self.stopped = False
+        self._report("progress_clear", ""); self._report("log_clear", "")
+        from workflows import publish_process
+        total = len(data_list); success_count = 0
+        for idx, data in enumerate(data_list):
+            if self.stopped:
+                self._report("log", f"用户停止，已完成 {idx}/{total}"); break
+            code = data.get("process_id", "")
+            self._report("log", f"--- [{idx+1}/{total}] 处理: {code} ---")
+            def pc(current, step_total, desc):
+                if self.stopped: raise InterruptedError("用户停止")
+                pct = (current / step_total) * 100 if step_total > 0 else 0
+                self._report("progress", pct, f"[{idx+1}/{total}]({current}/{step_total}) {desc}")
+                self._report("log", f"  [{current}/{step_total}] {desc}")
+            try:
+                ok, msg = publish_process(self.automation, pc, data)
+                if ok: success_count += 1
+                self._report("log", f"  {'OK' if ok else 'FAIL'}: {msg}")
+            except InterruptedError: self._report("log", "用户停止"); break
+            except Exception as e: self._report("log", f"  异常: {e}")
+        self._report("batch_done", success_count, total)
+        self.busy = False
+
+    def _do_run_sequential(self, wf1, wf2, codes):
+        """先跑wf1批量(BOM), 再跑wf2批量(工艺)"""
+        if not self.automation or not self.browser_started:
+            self._report("error", "浏览器未启动"); return
+        self.busy = True; self.stopped = False
+        self._report("progress_clear", ""); self._report("log_clear", "")
+
+        from workflows import publish_bom, publish_process
+
+        total_bom = len(codes)
+        total_proc = len(codes)
+        grand_total = total_bom + total_proc
+
+        # === Phase 1: 发布BOM ===
+        self._report("log", "========== 阶段1: 发布BOM ({0}条) ==========".format(total_bom))
+        bom_ok = 0
+        for idx, code in enumerate(codes):
+            if self.stopped:
+                self._report("log", f"用户停止, BOM已完成 {idx}/{total_bom}"); break
+            self._report("log", f"--- BOM [{idx+1}/{total_bom}]: {code} ---")
+            def pc(current, step_total, desc):
+                if self.stopped: raise InterruptedError("用户停止")
+                pct = (current / step_total) * 100 / grand_total * total_bom if step_total > 0 else 0
+                self._report("progress", pct, f"BOM[{idx+1}/{total_bom}]({current}/{step_total}) {desc}")
+                self._report("log", f"  [{current}/{step_total}] {desc}")
+            try:
+                ok, msg = publish_bom(self.automation, pc, {"material_code": code})
+                if ok: bom_ok += 1
+                self._report("log", f"  {'OK' if ok else 'FAIL'}: {msg}")
+            except InterruptedError: break
+            except Exception as e: self._report("log", f"  异常: {e}")
+        self._report("log", f"BOM完成: {bom_ok}/{total_bom} 成功")
+
+        if self.stopped:
+            self._report("batch_done", bom_ok, total_bom)
+            self.busy = False; return
+
+        # === Phase 2: 发布工艺 ===
+        self._report("log", "========== 阶段2: 发布工艺 ({0}条) ==========".format(total_proc))
+        proc_ok = 0
+        for idx, code in enumerate(codes):
+            if self.stopped:
+                self._report("log", f"用户停止, 工艺已完成 {idx}/{total_proc}"); break
+            is_last = (idx == total_proc - 1)
+            self._report("log", f"--- 工艺 [{idx+1}/{total_proc}]: {code} (is_last={is_last}) ---")
+            def pc2(current, step_total, desc):
+                if self.stopped: raise InterruptedError("用户停止")
+                base_pct = total_bom / grand_total * 100
+                pct = base_pct + (current / step_total) * 100 / grand_total * total_proc if step_total > 0 else base_pct
+                self._report("progress", pct, f"工艺[{idx+1}/{total_proc}]({current}/{step_total}) {desc}")
+                self._report("log", f"  [{current}/{step_total}] {desc}")
+            try:
+                ok, msg = publish_process(self.automation, pc2, {"process_id": code, "is_last": is_last})
+                if ok: proc_ok += 1
+                self._report("log", f"  {'OK' if ok else 'FAIL'}: {msg}")
+            except InterruptedError: break
+            except Exception as e: self._report("log", f"  异常: {e}")
+        self._report("log", f"工艺完成: {proc_ok}/{total_proc} 成功")
+
+        self._report("sequential_done", bom_ok, total_bom, proc_ok, total_proc)
+        self.busy = False
+
     def _do_close(self):
         """关闭浏览器"""
         try:
@@ -264,13 +434,26 @@ class WorkerApp:
 
         elif event_type == "workflow_done":
             ok, msg = args
-            self.is_running = False
-            if self.browser_started:
-                self._set_buttons_state("normal")
-            if ok:
-                self._update_status("操作完成")
-            else:
-                self._update_status("操作失败，请查看日志", error=True)
+            self._on_operation_done()
+
+        elif event_type == "batch_done":
+            success, total = args
+            self._on_operation_done()
+            messagebox.showinfo("批量完成", f"批量发布完成：{success}/{total} 成功")
+
+        elif event_type == "sequential_done":
+            bom_ok, bom_total, proc_ok, proc_total = args
+            self._on_operation_done()
+            messagebox.showinfo(
+                "全部完成",
+                f"Excel导入执行完成：\n\n发布BOM: {bom_ok}/{bom_total} 成功\n发布工艺: {proc_ok}/{proc_total} 成功"
+            )
+
+    def _on_operation_done(self):
+        self.is_running = False
+        self.btn_stop.configure(state="disabled")
+        if self.browser_started:
+            self._set_buttons_state("normal")
 
     # ==================== 样式 ====================
 
@@ -313,23 +496,26 @@ class WorkerApp:
 
         ttk.Separator(self.root, orient="horizontal").pack(fill="x", padx=30, pady=5)
 
-        # 操作按钮 2x2
+        # Excel 导入大按钮
+        excel_frame = ttk.Frame(self.root, padding=(30, 5))
+        excel_frame.pack(fill="x")
+        self.btn_excel = ttk.Button(
+            excel_frame, text="Excel导入并执行\n（先发布BOM → 后发布工艺）",
+            style="Huge.TButton", command=self._on_excel_run,
+        )
+        self.btn_excel.pack(fill="x", ipady=5)
+
+        # 操作按钮
         btn_frame = ttk.Frame(self.root, padding=(30, 10))
         btn_frame.pack(fill="both", expand=False)
         btn_frame.columnconfigure(0, weight=1)
         btn_frame.columnconfigure(1, weight=1)
 
-        self.btn_modify_bom = ttk.Button(
-            btn_frame, text="修改 BOM\n（物料清单）",
-            style="Big.TButton", command=self._on_modify_bom,
-        )
-        self.btn_modify_bom.grid(row=0, column=0, padx=10, pady=10, sticky="nsew")
-
         self.btn_publish_bom = ttk.Button(
             btn_frame, text="发布 BOM\n（物料清单）",
             style="Big.TButton", command=self._on_publish_bom,
         )
-        self.btn_publish_bom.grid(row=0, column=1, padx=10, pady=10, sticky="nsew")
+        self.btn_publish_bom.grid(row=0, column=0, columnspan=2, padx=10, pady=10, sticky="nsew")
 
         self.btn_modify_process = ttk.Button(
             btn_frame, text="修改工艺\n（生产工序）",
@@ -376,6 +562,12 @@ class WorkerApp:
         bottom_frame = ttk.Frame(self.root, padding=(30, 10))
         bottom_frame.pack(fill="x")
         ttk.Button(bottom_frame, text="设置", command=self._open_settings).pack(side="left")
+
+        self.btn_stop = ttk.Button(
+            bottom_frame, text="停止操作", command=self._on_stop, state="disabled"
+        )
+        self.btn_stop.pack(side="left", padx=(10, 0))
+
         ttk.Button(bottom_frame, text="关闭程序", command=self._on_closing).pack(side="right")
 
         self._set_buttons_state("disabled")
@@ -383,7 +575,7 @@ class WorkerApp:
     # ==================== 按钮操作 ====================
 
     def _set_buttons_state(self, state):
-        for btn in [self.btn_modify_bom, self.btn_publish_bom,
+        for btn in [self.btn_excel, self.btn_publish_bom,
                      self.btn_modify_process, self.btn_publish_process]:
             btn.configure(state=state)
 
@@ -395,36 +587,27 @@ class WorkerApp:
         self._set_buttons_state("disabled")
         self.worker.start_browser()  # 发送到自动化线程
 
-    def _on_modify_bom(self):
-        if not self._check_ready():
-            return
-        data = self._show_input_dialog(
-            title="修改 BOM（物料清单）",
-            fields=[
-                ("物料代码", "material_code", "请输入要修改的物料代码（必填）"),
-                ("新物料简称", "new_short_name", "不修改请留空"),
-                ("新规格", "new_spec", "不修改请留空"),
-                ("新单位", "new_unit", "不修改请留空"),
-                ("新单价", "new_price", "不修改请留空"),
-                ("新描述", "new_description", "不修改请留空"),
-            ],
-        )
-        if data is None:
-            return
-        self._start_workflow("修改BOM", "modify_bom", data)
-
     def _on_publish_bom(self):
         if not self._check_ready():
             return
         data = self._show_input_dialog(
-            title="发布 BOM — 待发布物料处理",
+            title="发布 BOM — 支持批量（每行一个代码）",
             fields=[
-                ("物料代码", "material_code", "请输入要发布的产品物料代码（必填）"),
+                ("物料代码", "material_code", "多个代码请换行输入，每行一个"),
             ],
+            multiline_first=True,
         )
         if data is None:
             return
-        self._start_workflow("发布BOM", "publish_bom", data)
+        code_text = data.get("material_code", "")
+        codes = [c.strip() for c in code_text.replace(",", "\n").split("\n") if c.strip()]
+        if not codes:
+            messagebox.showwarning("提示", "请输入至少一个物料代码")
+            return
+        if len(codes) == 1:
+            self._start_workflow("发布BOM", "publish_bom", {"material_code": codes[0]})
+        else:
+            self._start_batch("发布BOM(批量)", "publish_bom", codes)
 
     def _on_modify_process(self):
         if not self._check_ready():
@@ -445,19 +628,96 @@ class WorkerApp:
         if not self._check_ready():
             return
         data = self._show_input_dialog(
-            title="发布工艺（生产工序）",
+            title="发布工艺 — 支持批量（每行一个编号）",
             fields=[
-                ("工艺编号", "process_id", "请输入要发布的工艺编号"),
+                ("工艺编号", "process_id", "多个编号请换行输入，每行一个"),
             ],
+            multiline_first=True,
         )
         if data is None:
             return
-        self._start_workflow("发布工艺", "publish_process", data)
+        code_text = data.get("process_id", "")
+        codes = [c.strip() for c in code_text.replace(",", "\n").split("\n") if c.strip()]
+        if not codes:
+            messagebox.showwarning("提示", "请输入至少一个工艺编号")
+            return
+        if len(codes) == 1:
+            self._start_workflow("发布工艺", "publish_process", {"process_id": codes[0], "is_last": True})
+        else:
+            # 批量: 前N-1条 is_last=False, 最后一条 is_last=True
+            self._start_batch_process(codes)
 
     def _start_workflow(self, name, workflow_type, data):
         self.is_running = True
         self._set_buttons_state("disabled")
+        self.btn_stop.configure(state="normal")
+        self.worker.stopped = False
         self.worker.run_workflow(workflow_type, data)
+
+    def _start_batch_process(self, codes):
+        """批量发布工艺：前N-1条 is_last=False, 最后一条 is_last=True"""
+        self.is_running = True
+        self._set_buttons_state("disabled")
+        self.btn_stop.configure(state="normal")
+        self.worker.stopped = False
+        # 将 codes 转为带 is_last 标记的数据列表
+        batch_data = []
+        for i, code in enumerate(codes):
+            batch_data.append({
+                "process_id": code,
+                "is_last": (i == len(codes) - 1)
+            })
+        self.worker.run_workflow_batch_with_data("publish_process", batch_data)
+
+    def _start_batch(self, name, workflow_type, codes):
+        self.is_running = True
+        self._set_buttons_state("disabled")
+        self.btn_stop.configure(state="normal")
+        self.worker.stopped = False
+        self.worker.run_workflow_batch(workflow_type, codes)
+
+    def _on_excel_run(self):
+        if not self._check_ready():
+            return
+        path = filedialog.askopenfilename(
+            title="选择Excel文件",
+            filetypes=[("Excel", "*.xlsx *.xlsm *.xltx")]
+        )
+        if not path:
+            return
+        try:
+            from openpyxl import load_workbook
+            wb = load_workbook(path, data_only=True, read_only=True)
+            ws = wb.active
+            codes = []
+            for row in ws.iter_rows(min_row=2, values_only=True):
+                if row and row[0] is not None:
+                    v = str(row[0]).strip()
+                    if v:
+                        codes.append(v)
+            wb.close()
+            if not codes:
+                messagebox.showwarning("提示", "Excel未读取到有效代码")
+                return
+            msg = f"已读取 {len(codes)} 条代码，将依次执行：\n1. 发布BOM\n2. 发布工艺\n\n是否继续？"
+            if not messagebox.askyesno("确认执行", msg):
+                return
+            self._start_sequential(codes)
+        except Exception as e:
+            messagebox.showerror("导入失败", str(e))
+
+    def _start_sequential(self, codes):
+        self.is_running = True
+        self._set_buttons_state("disabled")
+        self.btn_stop.configure(state="normal")
+        self.worker.stopped = False
+        self.worker.run_sequential("publish_bom", "publish_process", codes)
+
+    def _on_stop(self):
+        if self.is_running:
+            self.worker.stop()
+            self._log("正在停止...")
+            self.btn_stop.configure(state="disabled")
 
     def _check_ready(self):
         if not self.browser_started:
@@ -470,44 +730,83 @@ class WorkerApp:
 
     # ==================== 输入对话框 ====================
 
-    def _show_input_dialog(self, title, fields):
+    def _show_input_dialog(self, title, fields, multiline_first=False):
         dialog = tk.Toplevel(self.root)
         dialog.title(title)
-        dialog.geometry("460x380")
+        h = 420 if multiline_first else 380
+        dialog.geometry(f"460x{h}")
         dialog.resizable(False, False)
         dialog.transient(self.root)
         dialog.grab_set()
 
         dialog.update_idletasks()
         x = self.root.winfo_x() + (self.root.winfo_width() - 460) // 2
-        y = self.root.winfo_y() + (self.root.winfo_height() - 380) // 2
+        y = self.root.winfo_y() + (self.root.winfo_height() - h) // 2
         dialog.geometry(f"+{x}+{y}")
 
         ttk.Label(dialog, text=title, font=("Microsoft YaHei", 14, "bold")).pack(pady=(20, 10))
 
         entries = {}
-        for label, key, hint in fields:
+        for idx, (label, key, hint) in enumerate(fields):
             frame = ttk.Frame(dialog, padding=(30, 5))
             frame.pack(fill="x")
             ttk.Label(frame, text=f"{label}：", font=("Microsoft YaHei", 11)).pack(anchor="w")
 
             var = tk.StringVar()
-            entry = ttk.Entry(frame, textvariable=var, font=("Microsoft YaHei", 11), width=40)
-            entry.pack(fill="x", pady=(2, 0))
+            if multiline_first and idx == 0:
+                entry = tk.Text(frame, font=("Microsoft YaHei", 11), width=42, height=5)
+                entry.pack(fill="x", pady=(2, 0))
+                entries[key] = entry
+
+                def _导入excel(txt_widget=entry):
+                    path = filedialog.askopenfilename(
+                        title="选择Excel文件",
+                        filetypes=[("Excel", "*.xlsx *.xlsm *.xltx")]
+                    )
+                    if not path:
+                        return
+                    try:
+                        from openpyxl import load_workbook
+                        wb = load_workbook(path, data_only=True, read_only=True)
+                        ws = wb.active
+                        codes = []
+                        for row in ws.iter_rows(min_row=2, values_only=True):
+                            if row and row[0] is not None:
+                                v = str(row[0]).strip()
+                                if v:
+                                    codes.append(v)
+                        wb.close()
+                        txt_widget.delete("1.0", "end")
+                        txt_widget.insert("1.0", "\n".join(codes))
+                        messagebox.showinfo("导入成功", f"已导入 {len(codes)} 条代码", parent=dialog)
+                    except Exception as e:
+                        messagebox.showerror("导入失败", str(e), parent=dialog)
+
+                ttk.Button(
+                    frame, text="从Excel导入",
+                    command=_导入excel
+                ).pack(anchor="w", pady=(3, 0))
+            else:
+                entry = ttk.Entry(frame, textvariable=var, font=("Microsoft YaHei", 11), width=40)
+                entry.pack(fill="x", pady=(2, 0))
+                entries[key] = var
 
             if hint:
                 ttk.Label(frame, text=f"  {hint}",
                           font=("Microsoft YaHei", 8), foreground="#999").pack(anchor="w")
-            entries[key] = var
 
         result = {"data": None}
 
         def on_confirm():
             data = {}
-            for key, var in entries.items():
-                data[key] = var.get().strip()
+            for key, val in entries.items():
+                if isinstance(val, tk.Text):
+                    data[key] = val.get("1.0", "end-1c").strip()
+                else:
+                    data[key] = val.get().strip()
             first_key = fields[0][1]
-            if not data.get(first_key):
+            first_val = data.get(first_key, "")
+            if not first_val:
                 messagebox.showwarning("提示", f"请填写「{fields[0][0]}」", parent=dialog)
                 return
             result["data"] = data
